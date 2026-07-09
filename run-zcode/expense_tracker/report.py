@@ -11,25 +11,22 @@ from .models import Expense
 def expenses_for_month(expenses: list[Expense], year: int, month: int) -> list[Expense]:
     """Return the expenses that fall inside the given calendar month."""
     start = date(year, month, 1)
-    # BUG 1 (off-by-one): this excludes the first day of the month and
-    # includes the first day of the NEXT month.
+    # Half-open interval [start, end): includes the first day of the month
+    # and excludes the first day of the next month.
     if month == 12:
         end = date(year + 1, 1, 1)
     else:
         end = date(year, month + 1, 1)
-    return [e for e in expenses if start < e.spent_on <= end]
+    return [e for e in expenses if start <= e.spent_on < end]
 
 
 def monthly_total_dollars(expenses: list[Expense], year: int, month: int) -> float:
     """Total spend for a month, in dollars."""
     selected = expenses_for_month(expenses, year, month)
-    # BUG 2 (precision): rounding each item to whole dollars before summing
-    # silently drops cents; the total should be computed in cents and
-    # converted once at the end.
-    total = 0.0
-    for e in selected:
-        total += round(e.amount_cents / 100)
-    return total
+    # Sum in cents (exact integer arithmetic) and convert to dollars once,
+    # so cents are never lost to intermediate rounding.
+    total_cents = sum(e.amount_cents for e in selected)
+    return total_cents / 100
 
 
 def category_breakdown(expenses: list[Expense], year: int, month: int) -> dict[str, float]:
