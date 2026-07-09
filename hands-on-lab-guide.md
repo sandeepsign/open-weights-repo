@@ -1,7 +1,7 @@
 # Open-Weight LLMs in Production — Hands-On Lab Guide
 ### Companion to the 1-hour hack session · July 2026
 
-**Hardware assumption:** a laptop with ≥32 GB RAM (Apple Silicon ideal). We use **small-to-mid models locally** — Gemma 4 12B QAT / Gemma 3 12B and Qwen3 30–32B class — and reach **larger frontier-class open models through public APIs** (Fireworks.ai, Z.ai, OpenRouter, DeepSeek).
+**Hardware assumption:** a laptop with ≥32 GB RAM (Apple Silicon ideal). We use **small-to-mid models locally** — Gemma 3 12B and Qwen3 30–32B class — and reach **larger frontier-class open models through public APIs** (Fireworks.ai, Z.ai, OpenRouter, DeepSeek).
 
 **The one idea every lab reinforces:** the OpenAI-compatible endpoint is the universal socket. Local runtime, GPU box, private cloud, or public API — same client code, different `base_url`. Once you internalize that, every model on the spectrum is one config line away.
 
@@ -15,15 +15,15 @@
 
 **LM Studio** — download from lmstudio.ai and install. In the app:
 1. Open the **Discover** tab (🔍) and download these models (on Apple Silicon, prefer **MLX** builds; elsewhere use GGUF):
-   - `google/gemma-4-12b-qat` — QAT build (~7–8 GB). Our dense workhorse and the model the API/agent labs talk to — it's a *reasoning* model, so it thinks before answering (budget extra tokens).
-   - `qwen/qwen3-coder-30b` (Qwen3-Coder-30B-**A3B** — MoE: 30B total, ~3B active) — 4-bit (~18 GB). Our "efficiency beats scale" exhibit.
-2. Load Gemma 4 12B QAT once and send a test message so the first-load compile cost is paid before the demo.
+   - `google/gemma-3-12b` — 4-bit quant (~7–8 GB). Our fast, dense workhorse.
+   - `qwen/qwen3.6-35b-a3b` (Qwen3.6 35B — MoE: 35B total, ~3B active) — 4-bit (~20 GB). Our "efficiency beats scale" exhibit.
+2. Load Gemma 3 12B once and send a test message so the first-load compile cost is paid before the demo.
 
 **Ollama** — install from ollama.com, then:
 
 ```bash
 ollama pull gemma3:12b
-ollama pull qwen3-coder:30b     # MoE; swap for qwen3:32b (dense) if you want the contrast
+ollama pull qwen3.6:35b-a3b     # if this tag isn't published yet, any Qwen3.x MoE tag works — Ollama is the CLI demo, not the star
 ollama run gemma3:12b "Say ready."   # warm it once, then /bye
 ```
 
@@ -41,8 +41,8 @@ Yes, the `openai` package — it is the de facto client for *every* provider in 
 
 | Provider | Get a key at | Why it's in the session |
 |---|---|---|
-| **Fireworks.ai** | fireworks.ai → API Keys | Fast serverless hosting of GLM, DeepSeek, Qwen, Kimi; per-token pricing (we hit `glm-5p2`) |
-| **Z.ai** | z.ai/model-api | First-party GLM-5.2 — top open model (AA 51, beats GPT-5.5 on SWE-bench Pro). A Coding Plan key uses the `/api/coding/paas/v4` endpoint (pay-as-you-go `/api/paas/v4` 429s on it) |
+| **Fireworks.ai** | fireworks.ai → API Keys | Fast serverless hosting of DeepSeek, Qwen, Kimi, GLM; per-token pricing |
+| **Z.ai** | z.ai/model-api | First-party GLM-5.2 — the top open model (AA 51, beats GPT-5.5 on SWE-bench Pro) |
 | **OpenRouter** | openrouter.ai/keys | One key, every model; also the session's "neutral census" of demand |
 | **DeepSeek** (optional) | platform.deepseek.com | The $0.28/M price floor — *and* the "reads your data" teaching moment |
 
@@ -64,13 +64,29 @@ export DEEPSEEK_API_KEY="sk-..."      # optional
 
 ### 0.5 The demo repo
 
-Unzip `expense-tracker-demo.zip` (shipped with this guide), then make three identical copies:
+Unzip `expense-tracker-demo.zip` (shipped with this guide) **inside `~/hack-session`** — the same working folder from step 0.2 — then make three identical copies, one per harness:
 
 ```bash
-unzip expense-tracker-demo.zip && cd demo-repo
-python3 -m venv .venv && source .venv/bin/activate && pip install pytest
-pytest          # MUST show 2 failed — that's the starting state
-cd .. && cp -r demo-repo run-zcode && cp -r demo-repo run-droid && cp -r demo-repo run-local
+cd ~/hack-session && source .venv/bin/activate   # the venv from step 0.2
+pip install pytest
+unzip expense-tracker-demo.zip
+cd demo-repo && pytest          # MUST show 2 failed — that's the starting state
+cd ~/hack-session
+cp -r demo-repo run-zcode
+cp -r demo-repo run-droid
+cp -r demo-repo run-local
+```
+
+(One shared venv at `~/hack-session/.venv` serves all labs — don't create per-repo venvs; copied venvs carry hard-coded paths and confuse the agents' test runs.)
+
+You now have this layout — Lab 3 uses these three `run-*` folders so each agent starts from identical clean state:
+
+```
+~/hack-session/
+├── demo-repo/     ← pristine reference copy (never touched by an agent)
+├── run-zcode/     ← Lab 3, Run A
+├── run-droid/     ← Lab 3, Run B
+└── run-local/     ← Lab 3, Run C
 ```
 
 The repo has two planted defects (an off-by-one month filter and a per-item rounding error). The task prompt is in its README — use the *identical wording* with every harness.
@@ -85,32 +101,34 @@ Screen-record every lab once during rehearsal. Agents stall, Wi-Fi dies, GLM pea
 ### Goal: run two open models on your laptop, understand dense vs MoE, and expose a local API.
 
 **Step 1 — The dense baseline (LM Studio, 3 min).**
-Load **Gemma 4 12B QAT**. Prompt:
+Load **Gemma 3 12B**. Prompt:
 
 > "Write a Python function that merges overlapping date ranges. Include edge cases."
 
 Point the audience at the live stats: tokens/sec and RAM. Talking point: a 12B dense model activates **all 12B parameters for every token**.
 
 **Step 2 — The MoE reveal (LM Studio, 4 min).**
-Eject Gemma 4; load **Qwen3-Coder-30B-A3B**. Same prompt. Now narrate the two numbers on screen:
-- RAM: ~18 GB — you pay memory for all 30B parameters.
+Eject Gemma; load **Qwen3.6-35B-A3B**. Same prompt. Now narrate the two numbers on screen:
+- RAM: ~20 GB — you pay memory for all 35B parameters.
 - Speed: comparable or *faster* than the 12B — because only **~3B parameters are active** per token.
 
-This is the whitepaper's thesis in silicon: *judge architecture-per-dollar, not size*. The 80B/3B big sibling of this model matches Claude-Sonnet-class coding on a workstation.
+This is the whitepaper's thesis in silicon: *judge architecture-per-dollar, not size*. The same Qwen family's 80B/3B Qwen3-Coder-Next matches Claude-Sonnet-class coding on a workstation.
 
 **Step 3 — The universal socket (3 min).**
-Eject Qwen and reload **Gemma 4 12B QAT** — the model Labs 2–3 will talk to. Then in LM Studio: **Developer tab → Start Server** (default `http://localhost:1234/v1`). From the terminal:
+In LM Studio: **Developer tab → Start Server** (default `http://localhost:1234`). Then from the terminal:
 
 ```bash
 curl http://localhost:1234/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "google/gemma-4-12b-qat",
+    "model": "qwen/qwen3.6-35b-a3b",
     "messages": [{"role": "user", "content": "One sentence: why do MoE models run fast?"}]
   }'
 ```
 
 Say it out loud: *"That's the OpenAI API shape. Remember this URL — an agent will use it in Lab 3."*
+
+> **Note — two endpoint styles:** LM Studio also exposes its own native REST API (`/api/v1/chat`, with `input`/`system_prompt` fields). It's handy for quick manual curls, but everything in this session uses the **OpenAI-compatible** endpoint (`/v1/chat/completions`) — that's the shape agents, `spectrum.py`, and Aider all speak. The model ID is the same in both: `qwen/qwen3.6-35b-a3b` (copy it exactly from LM Studio's server page — it must match the loaded model).
 
 **Step 4 — Ollama, the scriptable sibling (2 min).**
 
@@ -136,191 +154,64 @@ Same API shape, port 11434. LM Studio is the cockpit; Ollama is the daemon you p
 **Step 1 — Save this as `spectrum.py` (pre-write it; paste live):**
 
 ```python
-"""One OpenAI client, five providers, one prompt — the deployment spectrum, now concurrent, streamed, and cost-aware.
-
-Fans out to every provider in parallel, streams each response to measure time-to-first-token and
-throughput fairly, estimates cost per call, and prints a side-by-side scoreboard. Still one file,
-still `openai` as the only dependency.
-"""
+"""One OpenAI client, five providers, one prompt — the deployment spectrum in 40 lines."""
 import os, time
-from typing import Any
-from concurrent.futures import ThreadPoolExecutor
 from openai import OpenAI
 
-# price_in / price_out are USD per 1M tokens. Local providers are free (0.0).
-# API prices are approximate — verify current rates on each provider's pricing page.
 PROVIDERS = {
     "local-lmstudio": dict(
         base_url="http://localhost:1234/v1", api_key="not-needed",
-        model="google/gemma-4-12b-qat", price_in=0.0, price_out=0.0),
+        model="qwen/qwen3.6-35b-a3b"),
     "local-ollama": dict(
         base_url="http://localhost:11434/v1", api_key="not-needed",
-        model="gemma3:12b", price_in=0.0, price_out=0.0),
+        model="gemma3:12b"),
     "fireworks-deepseek": dict(
         base_url="https://api.fireworks.ai/inference/v1",
-        api_key=os.environ.get("FIREWORKS_API_KEY", ""),
-        model="accounts/fireworks/models/glm-5p2",            # verified against /v1/models on this account
-        price_in=0.55, price_out=2.19),
+        api_key=os.environ["FIREWORKS_API_KEY"],
+        model="accounts/fireworks/models/deepseek-v4"),      # check fireworks.ai/models for the current ID
     "zai-glm": dict(
-        base_url="https://api.z.ai/api/coding/paas/v4",       # Coding Plan endpoint; /api/paas/v4 is pay-as-you-go and 429s on a Coding Plan key
-        api_key=os.environ.get("ZAI_API_KEY", ""),
-        model="glm-5.2",                                      # verified working against /api/coding/paas/v4
-        price_in=0.60, price_out=2.20),
+        base_url="https://api.z.ai/api/paas/v4",
+        api_key=os.environ["ZAI_API_KEY"],
+        model="glm-5.2"),                                     # check z.ai docs for the current ID
     "openrouter-kimi": dict(
         base_url="https://openrouter.ai/api/v1",
-        api_key=os.environ.get("OPENROUTER_API_KEY", ""),
-        model="moonshotai/kimi-k2.6",                         # check openrouter.ai/models for the slug
-        price_in=0.60, price_out=2.50),
+        api_key=os.environ["OPENROUTER_API_KEY"],
+        model="moonshotai/kimi-k2.6"),                        # check openrouter.ai/models for the slug
 }
 
 PROMPT = "In exactly 3 bullet points, explain when self-hosting an LLM beats using an API."
-MAX_TOKENS = 800   # reasoning models (e.g. gemma-4-qat) spend tokens thinking before answering
 
-
-def stream_completion(client, cfg):
-    """Open a streaming chat completion, retrying once without stream_options for servers that reject it."""
-    kwargs = dict(
-        model=cfg["model"],
-        messages=[{"role": "user", "content": PROMPT}],
-        max_tokens=MAX_TOKENS,
-        stream=True,
-    )
-    try:
-        return client.chat.completions.create(stream_options={"include_usage": True}, **kwargs)
-    except Exception:
-        # Some local OpenAI-compatible servers 400 on unknown params — fall back without usage.
-        return client.chat.completions.create(**kwargs)
-
-
-def run_provider(name, cfg):
-    """Call one provider, streaming, and return a metrics dict. Never raises — failures land in ['error']."""
-    result: dict[str, Any] = dict(
-        name=name, model=cfg["model"], ttft=None, total=None, tps=None,
-        out_tokens=None, out_exact=False, cost=None, text="", error=None)
+for name, cfg in PROVIDERS.items():
     client = OpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"])
-    content, reasoning, chunks, usage = [], [], 0, None
-    t0 = time.perf_counter()
+    t0 = time.time()
     try:
-        for chunk in stream_completion(client, cfg):
-            if getattr(chunk, "usage", None) is not None:
-                usage = chunk.usage
-            if not chunk.choices:
-                continue                                       # usage-only final chunk carries no choices
-            delta = chunk.choices[0].delta
-            piece = getattr(delta, "content", None)
-            think = getattr(delta, "reasoning_content", None)
-            if piece or think:
-                if result["ttft"] is None:                     # first visible token — the responsiveness metric
-                    result["ttft"] = time.perf_counter() - t0
-                chunks += 1
-            if piece:
-                content.append(piece)
-            if think:
-                reasoning.append(think)
-        result["total"] = time.perf_counter() - t0
+        r = client.chat.completions.create(
+            model=cfg["model"],
+            messages=[{"role": "user", "content": PROMPT}],
+            max_tokens=200,
+        )
+        dt = time.time() - t0
+        u = r.usage
+        print(f"\n=== {name}  ({dt:.1f}s, {u.completion_tokens} out-tokens) ===")
+        print(r.choices[0].message.content.strip()[:400])
     except Exception as e:
-        result["error"] = f"{type(e).__name__}: {e}"
-        return result
-
-    # Reasoning models put the answer in `content`; if the token budget ran out mid-thought,
-    # `content` is empty and only `reasoning_content` is populated — fall back so output is never blank.
-    text = "".join(content).strip()
-    if not text and reasoning:
-        text = "[no content; showing reasoning]\n" + "".join(reasoning).strip()
-    result["text"] = text
-
-    # Prefer exact usage; otherwise approximate output tokens by streamed-chunk count (marked with ~).
-    if usage is not None:
-        prompt_tok, comp_tok = usage.prompt_tokens, usage.completion_tokens
-        result["out_tokens"], result["out_exact"] = comp_tok, True
-        result["cost"] = (prompt_tok * cfg["price_in"] + comp_tok * cfg["price_out"]) / 1e6
-    else:
-        result["out_tokens"] = chunks                          # rough: no tokenizer available
-        result["cost"] = None                                  # can't price without a real token count
-
-    gen_time = (result["total"] or 0) - (result["ttft"] or 0)
-    if result["out_tokens"] and gen_time > 0:
-        result["tps"] = result["out_tokens"] / gen_time
-    return result
-
-
-def scoreboard(results):
-    """Render an aligned, best-marked comparison table. A trailing * flags the best value in a column."""
-    ok = [r for r in results if r["error"] is None]
-
-    def best(key, fn):
-        vals = [r[key] for r in ok if r[key] is not None]
-        return fn(vals) if vals else None
-
-    winners = dict(
-        ttft=best("ttft", min), total=best("total", min),
-        tps=best("tps", max), cost=best("cost", min),
-    )
-
-    def mark(val, key, txt):
-        return txt + ("*" if val is not None and val == winners[key] else " ")
-
-    def fmt(r):
-        if r["error"]:
-            return (r["name"], r["model"][:24], "—", "—", "—", "—", "—", r["error"][:34])
-        ttft = mark(r["ttft"], "ttft", f"{r['ttft']:.2f}s" if r["ttft"] is not None else "—")
-        total = mark(r["total"], "total", f"{r['total']:.2f}s" if r["total"] is not None else "—")
-        tps = mark(r["tps"], "tps", f"{r['tps']:.1f}" if r["tps"] is not None else "—")
-        out = f"{'' if r['out_exact'] else '~'}{r['out_tokens']}" if r["out_tokens"] is not None else "—"
-        if r["cost"] is None:
-            cost = "n/a"
-        elif r["cost"] == 0:
-            cost = "free"
-        else:
-            cost = mark(r["cost"], "cost", f"${r['cost']:.4f}").strip()
-        return (r["name"], r["model"][:24], ttft, total, tps, out, cost, "ok")
-
-    rows = [("PROVIDER", "MODEL", "TTFT", "TOTAL", "TOK/S", "OUT", "COST", "STATUS")]
-    rows += [fmt(r) for r in results]
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-    line = lambda row: "  ".join(c.ljust(widths[i]) for i, c in enumerate(row))
-    print("\n" + line(rows[0]))
-    print("  ".join("-" * w for w in widths))
-    for row in rows[1:]:
-        print(line(row))
-    print("\n* = best in column  ·  ~ = token count approximated from stream")
-
-
-def main():
-    # Fan out: one thread per provider. Network I/O is blocking, so threads give true parallelism.
-    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
-        futures = {pool.submit(run_provider, n, c): n for n, c in PROVIDERS.items()}
-        results = [f.result() for f in futures]
-
-    results.sort(key=lambda r: (r["error"] is not None, r["ttft"] if r["ttft"] is not None else 1e9))
-    scoreboard(results)
-
-    for r in results:
-        if r["error"]:
-            print(f"\n=== {r['name']} FAILED: {r['error']} ===")
-        else:
-            print(f"\n=== {r['name']} ===")
-            print(r["text"][:400] or "[empty response]")
-
-
-if __name__ == "__main__":
-    main()
+        print(f"\n=== {name} FAILED: {e} ===")
 ```
 
-**Step 2 — Run it: `python spectrum.py`.** All five providers fire **concurrently** (one thread each), each response is **streamed** so you measure time-to-first-token and tokens/sec fairly, and a **scoreboard** prints with the best value in each column starred and an estimated cost per call. While outputs stream in, narrate the punchline: **the only thing that changed between your laptop and a frontier-class open model in a datacenter is `base_url` and `model`.** No SDK swap, no vendor lock. This is why the whitepaper says switching friction is gone and "routing is the strategy."
+**Step 2 — Run it: `python spectrum.py`.** While outputs stream in, narrate the punchline: **the only thing that changed between your laptop and a frontier-class open model in a datacenter is `base_url` and `model`.** No SDK swap, no vendor lock. This is why the whitepaper says switching friction is gone and "routing is the strategy."
 
 **Step 3 — Read the receipts (audience exercise, 3 min).**
-The script already prints TTFT, tokens/sec, and an estimated `$` cost per call in its scoreboard. Have attendees transcribe their own run into this table and add the data-policy column from the providers' ToS pages:
+Have attendees fill this in from their own run + the providers' pricing pages:
 
-| Provider / model | Latency (TTFT / total) | $ / M output tokens | Data policy note |
+| Provider / model | Latency | $ / M output tokens | Data policy note |
 |---|---|---|---|
-| localhost · gemma-4-12b-qat | ___ | $0 marginal (your silicon) | Never leaves the machine |
-| Fireworks · GLM-5.2 | ___ | ~$2.19 (`price_out` in script) | US-hosted, no training on inputs (verify ToS) |
-| Z.ai · GLM-5.2 | ___ | ~$2.20 (Coding Plan endpoint) | First-party; PRC jurisdiction — check retention terms |
-| OpenRouter · Kimi K2.6 | ___ | ~$2.50 (varies by upstream host) | Router — policy is the *host's*, read the routing tag |
+| localhost · Qwen3.6-35B-A3B | ___ | $0 marginal (your silicon) | Never leaves the machine |
+| Fireworks · DeepSeek V4 | ___ | ~$0.30–0.90 | US-hosted, no training on inputs (verify ToS) |
+| Z.ai · GLM-5.2 | ___ | ~$4.40 | First-party; PRC jurisdiction — check retention terms |
+| OpenRouter · Kimi K2.6 | ___ | varies by upstream host | Router — policy is the *host's*, read the routing tag |
 | Closed flagship (reference) | — | $25–30 | — |
 
-Two teaching moments hiding in the table: (1) the 6–100x price wedge is real and visible in your own terminal — the scoreboard stars the cheapest and fastest for you; (2) **"cheap" can have a data cost** — a first-party API (e.g. DeepSeek, or Z.ai's own endpoint) may train on or retain your inputs; Western hosts of the same open weights typically charge more for a no-training guarantee. Same model, different deployment, different risk. *That's* why deployment is a first-class decision.
+Two teaching moments hiding in the table: (1) the 6–100x price wedge is real and visible in your own terminal; (2) **"cheap" can have a data cost** — DeepSeek's first-party API trains on your data; Western hosts of the same weights charge ~2x for privacy. Same model, different deployment, different risk. *That's* why deployment is a first-class decision.
 
 **✅ Lab 2 checkpoint:** one script, five providers; you've personally measured the price/latency wedge.
 
@@ -329,12 +220,15 @@ Two teaching moments hiding in the table: (1) the 6–100x price wedge is real a
 ## Lab 3 — The Agentic Harness Layer (15 min in-session)
 ### Goal: same broken repo, three harnesses; prove harness and model are separate decisions.
 
+> **Where the folders come from:** `run-zcode`, `run-droid`, and `run-local` are the three copies of the demo repo you created in **Lab 0, step 0.5**. They live in `~/hack-session/`. If they're missing, run:
+> `cd ~/hack-session && for h in zcode droid local; do cp -r demo-repo run-$h; done`
+
 The task, verbatim, every time (it's in the repo README):
 
 > "The test suite is failing. Find the bug(s) in the monthly report logic, fix them, and run the tests to verify. Do not change the tests."
 
 **Run A — ZCode + GLM-5.2 (6 min).**
-1. Open ZCode → open the `run-zcode` folder as a workspace.
+1. Open ZCode → open `~/hack-session/run-zcode` as a workspace.
 2. Start in **Confirm Before Changes** mode (never demo full-auto to a room).
 3. Create a Goal: `/goal` + the task prompt.
 4. Narrate the loop as it happens: plan → read `report.py` → edit → run `pytest` → verify. Show the Git review pane before approving.
@@ -342,7 +236,7 @@ The task, verbatim, every time (it's in the repo README):
 6. One honest sentence for the room: the GLM-5.2 *weights* are MIT and public; the ZCode *harness* is closed-source and its orchestration runs through Z.ai — a governance distinction enterprises must price in.
 
 **Run B — Droid, BYOK (4 min).**
-1. `cd run-droid && droid`
+1. `cd ~/hack-session/run-droid && droid`
 2. Give the identical prompt. Let it work.
 3. The point to hammer: Droid is **provider-agnostic**. Open its model settings and show that the *same harness* can be backed by Anthropic, OpenAI, or an open model behind any compatible endpoint. Harness ≠ model.
 
@@ -350,19 +244,21 @@ The task, verbatim, every time (it's in the repo README):
 Point a harness at the **LM Studio server from Lab 1**:
 
 ```bash
-cd run-local && source .venv/bin/activate
+source ~/hack-session/.venv/bin/activate && cd ~/hack-session/run-local
 export OPENAI_API_BASE=http://localhost:1234/v1
 export OPENAI_API_KEY=local
-aider --model openai/google/gemma-4-12b-qat --no-show-model-warnings \
+aider --model openai/qwen/qwen3.6-35b-a3b --no-show-model-warnings \
       expense_tracker/report.py tests/test_report.py
 # then paste the task prompt at the aider chat
 ```
+
+(The `openai/` prefix tells Aider to use the OpenAI-compatible protocol against `OPENAI_API_BASE`; everything after it — `qwen/qwen3.6-35b-a3b` — must match the model ID shown on LM Studio's server page exactly.)
 
 (If Droid's BYOK accepts a custom base URL, doing this in Droid is even stronger — same harness as Run B, now with zero egress.)
 
 While the local model works, deliver the line: **"Wi-Fi off. Every token generated by this laptop. This is Airbnb's Chesky defending Qwen to Congress — 'an open-source model does not have access to data' — running live on a machine you own."**
 
-Expectation-setting: the 12B local model may need a nudge or a retry where GLM-5.2 one-shots it. That gap *is the lesson* — capability tiering is real, which is exactly why you route per workload instead of picking one answer.
+Expectation-setting: the 35B local model may need a nudge or a retry where GLM-5.2 one-shots it. That gap *is the lesson* — capability tiering is real, which is exactly why you route per workload instead of picking one answer.
 
 **✅ Lab 3 checkpoint:** three harnesses, three models, one repo — and one of the runs never touched the internet.
 
